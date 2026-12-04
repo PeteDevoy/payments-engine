@@ -24,6 +24,19 @@ pub struct TransactionReader<R> {
     record: StringRecord,
 }
 
+/// A checked header, for reading rows of the same input that come after it.
+#[derive(Debug, Clone)]
+pub struct Header(StringRecord);
+
+/// Where the next row starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    /// Bytes from the start of the input.
+    pub byte: u64,
+    /// Counting from 1: one more than the line breaks before it.
+    pub line: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     /// The line of the input the row starts on, counting from 1.
@@ -44,6 +57,8 @@ pub enum InputError {
     DuplicateColumn(&'static str),
     #[error("failed to read input: {0}")]
     Read(csv::Error),
+    #[error("a thread reading the input stopped unexpectedly")]
+    ReaderStopped,
 }
 
 /// Why a single row was skipped.
@@ -84,16 +99,36 @@ enum CsvKind {
 impl<R: Read> TransactionReader<R> {
     /// Reads and checks the header row. An empty input is a valid batch with no transactions.
     pub fn new(input: R) -> Result<Self, InputError> {
-        let mut csv = ReaderBuilder::new()
-            .trim(Trim::All)
-            .flexible(true)
-            .from_reader(input);
+        let mut csv = reader_builder().from_reader(input);
         let headers = read_headers(&mut csv)?;
         Ok(Self {
             csv,
             headers,
             record: StringRecord::new(),
         })
+    }
+
+    /// Reads rows that follow `header` in the same input, such as a chunk that starts on a
+    /// line of its own after the header. Lines are counted from the start of `input`.
+    pub fn with_header(input: R, header: &Header) -> Self {
+        Self {
+            csv: reader_builder().has_headers(false).from_reader(input),
+            headers: header.0.clone(),
+            record: StringRecord::new(),
+        }
+    }
+
+    pub fn header(&self) -> Header {
+        Header(self.headers.clone())
+    }
+
+    /// Where the next row starts, or the end of the input once every row has been read.
+    pub fn position(&self) -> Position {
+        let position = self.csv.position();
+        Position {
+            byte: position.byte(),
+            line: position.line(),
+        }
     }
 
     fn parse_record(&self) -> Result<Row, InputError> {
@@ -156,6 +191,12 @@ fn parse_transaction(
         .deserialize::<CsvRow>(Some(headers))
         .map_err(|error| RowError::Malformed(describe(&error, headers)))
         .and_then(Transaction::try_from)
+}
+
+fn reader_builder() -> ReaderBuilder {
+    let mut builder = ReaderBuilder::new();
+    builder.trim(Trim::All).flexible(true);
+    builder
 }
 
 fn read_headers<R: Read>(csv: &mut csv::Reader<R>) -> Result<StringRecord, InputError> {
