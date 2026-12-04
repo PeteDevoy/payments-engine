@@ -1,0 +1,24 @@
+[package]
+name = "payments-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.78"
+description = "Streams CSV transactions into client accounts, including disputes and chargebacks"
+publish = false
+
+[dependencies]
+csv = "1.4.0"
+rust_decimal = { version = "1.43.0", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# No panicking shortcuts or unchecked arithmetic outside tests (see src/lib.rs).
+[lints.clippy]
+arithmetic_side_effects = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+unwrap_used = "deny"

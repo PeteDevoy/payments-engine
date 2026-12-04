@@ -1,0 +1,2 @@
+# Test inputs must keep their exact bytes: line endings, byte order marks and encodings.
+tests/data/** -text
