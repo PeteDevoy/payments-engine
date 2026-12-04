@@ -10,7 +10,8 @@ cargo run --release -- transactions.csv > accounts.csv
 ```
 
 - Balances go to stdout as `client,available,held,total,locked`, with four decimal places.
-- Skipped rows and refused transactions are reported on stderr as warnings.
+- Skipped rows and refused transactions are reported on stderr as warnings, by row number with
+  the header as row 1. Blank lines are not rows, so a row number is not always a line number.
 - Exit codes: `0` success (warnings included), `1` the run failed, `2` wrong arguments.
 
 > [!NOTE]

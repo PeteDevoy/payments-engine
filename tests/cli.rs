@@ -57,7 +57,7 @@ fn warning_count(output: &Output) -> usize {
     let warnings = stderr(output);
     warnings
         .lines()
-        .filter(|line| line.starts_with("warning: line "))
+        .filter(|line| line.starts_with("warning: row "))
         .count()
 }
 
@@ -165,6 +165,25 @@ fn blank_lines_between_rows() {
 #[test]
 fn utf8_byte_order_mark() {
     assert_accounts("utf8_bom", "basic");
+}
+
+#[test]
+fn warnings_name_the_same_row_whatever_the_line_endings_or_blank_lines() {
+    for input in [
+        "basic",
+        "line_endings_crlf",
+        "line_endings_cr",
+        "no_trailing_newline",
+        "utf8_bom",
+        "blank_lines",
+    ] {
+        let output = assert_accounts(input, "basic");
+        assert_eq!(
+            stderr(&output),
+            "warning: row 5: insufficient available funds\n",
+            "{input}"
+        );
+    }
 }
 
 #[test]

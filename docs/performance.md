@@ -21,6 +21,10 @@ Measured with `scripts/benchmark.sh` on an i7-1165G7 (8 threads, 15 GB):
 
 The peak comes from the deposit table briefly holding two copies of itself while it grows.
 
+### Multi-threading?
+As a proof-of-concept a quick, unreviewed, experiment in this repo on the branch /chunked-experiment shows benchmark times can be cut in half
+by parsing input in parallel in chunks.
+
 ## The full ID range
 
 The whole `u32` ID range is about 4.3 billion transactions, or 100–140 GB of CSV. That much could

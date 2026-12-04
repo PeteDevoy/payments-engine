@@ -26,16 +26,16 @@ pub struct TransactionReader<R> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// The line of the input the row starts on, counting from 1.
-    pub line: u64,
+    /// Counting the header as row 1. Not always the line number: blank lines are not rows.
+    pub number: u64,
     pub transaction: Transaction,
 }
 
 /// A problem with the input. Only [`InputError::InvalidRow`] lets reading carry on.
 #[derive(Debug, Error)]
 pub enum InputError {
-    #[error("line {line}: {reason}")]
-    InvalidRow { line: u64, reason: RowError },
+    #[error("row {row}: {reason}")]
+    InvalidRow { row: u64, reason: RowError },
     #[error("input is UTF-16; convert it to UTF-8")]
     Utf16,
     #[error("header has no `{0}` column")]
@@ -97,10 +97,17 @@ impl<R: Read> TransactionReader<R> {
     }
 
     fn parse_record(&self) -> Result<Row, InputError> {
-        let line = self.record.position().map_or(0, csv::Position::line);
-        let transaction = parse_transaction(&self.record, &self.headers)
-            .map_err(|reason| InputError::InvalidRow { line, reason })?;
-        Ok(Row { line, transaction })
+        let number = find_row_number(self.record.position());
+        let transaction = parse_transaction(&self.record, &self.headers).map_err(|reason| {
+            InputError::InvalidRow {
+                row: number,
+                reason,
+            }
+        })?;
+        Ok(Row {
+            number,
+            transaction,
+        })
     }
 }
 
@@ -114,7 +121,7 @@ impl<R: Read> Iterator for TransactionReader<R> {
             // Never skip a failed read: carrying on would report balances from partial input.
             Err(error) if error.is_io_error() => Some(Err(InputError::Read(error))),
             Err(error) => Some(Err(InputError::InvalidRow {
-                line: error.position().map_or(0, csv::Position::line),
+                row: find_row_number(error.position()),
                 reason: RowError::Malformed(describe(&error, &self.headers)),
             })),
         }
@@ -177,6 +184,12 @@ fn read_headers<R: Read>(csv: &mut csv::Reader<R>) -> Result<StringRecord, Input
     Ok(headers.clone())
 }
 
+/// Counts rows rather than lines: `csv`'s line numbers fall behind after `\r\n`, `\r` or a blank
+/// line, but its record count does not.
+fn find_row_number(position: Option<&csv::Position>) -> u64 {
+    position.map_or(0, |position| position.record().saturating_add(1))
+}
+
 fn is_utf16(raw_headers: &ByteRecord) -> bool {
     let first_header = raw_headers.get(0).unwrap_or_default();
     UTF16_BYTE_ORDER_MARKS
@@ -231,13 +244,16 @@ mod tests {
             .collect()
     }
 
-    fn row(line: u64, client: u16, transaction_id: u32, kind: TransactionKind) -> Row {
+    fn row(number: u64, client: u16, transaction_id: u32, kind: TransactionKind) -> Row {
         let transaction = Transaction {
             client: ClientId(client),
             transaction_id: TransactionId(transaction_id),
             kind,
         };
-        Row { line, transaction }
+        Row {
+            number,
+            transaction,
+        }
     }
 
     fn amount(text: &str) -> Amount {
@@ -302,7 +318,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                Err("line 2: row has 5 fields but the header has 4".to_owned()),
+                Err("row 2: row has 5 fields but the header has 4".to_owned()),
                 Ok(row(3, 1, 2, TransactionKind::Deposit(amount("1")))),
             ]
         );
@@ -347,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_each_invalid_row_with_its_line_and_carries_on() {
+    fn reports_each_invalid_row_with_its_number_and_carries_on() {
         let input = "type,client,tx,amount\n\
                      Deposit,1,1,1\n\
                      transfer,1,2,1\n\
@@ -360,16 +376,16 @@ mod tests {
                      deposit,1,8,1.00001\n\
                      deposit,1,9,1e3\n\
                      deposit,1,10,1\n";
-        let mut skipped_lines = Vec::new();
+        let mut skipped_rows = Vec::new();
         let mut transactions = Vec::new();
         for row in TransactionReader::new(input.as_bytes()).unwrap() {
             match row {
                 Ok(row) => transactions.push(row),
-                Err(InputError::InvalidRow { line, .. }) => skipped_lines.push(line),
+                Err(InputError::InvalidRow { row, .. }) => skipped_rows.push(row),
                 Err(error) => panic!("reading stopped: {error}"),
             }
         }
-        assert_eq!(skipped_lines, (2..=11).collect::<Vec<_>>());
+        assert_eq!(skipped_rows, (2..=11).collect::<Vec<_>>());
         let deposit = row(12, 1, 10, TransactionKind::Deposit(amount("1")));
         assert_eq!(transactions, [deposit]);
     }
@@ -384,13 +400,44 @@ mod tests {
              deposit,65536,4,1\n",
         );
         let expected = [
-            "line 2: missing amount",
-            "line 3: amount `0` is not greater than zero",
-            "line 4: unknown variant `withdraw`, expected one of \
+            "row 2: missing amount",
+            "row 3: amount `0` is not greater than zero",
+            "row 4: unknown variant `withdraw`, expected one of \
              `deposit`, `withdrawal`, `dispute`, `resolve`, `chargeback`",
-            "line 5: client: number too large to fit in target type",
+            "row 5: client: number too large to fit in target type",
         ];
         assert_eq!(reasons, expected.map(|reason| Err(reason.to_owned())));
+    }
+
+    #[test]
+    fn numbers_rows_the_same_whatever_the_line_endings() {
+        let lines: [&[u8]; 10] = [
+            b"type,client,tx,amount",
+            b"deposit,1,1,1",
+            b"",
+            b"deposit,1,2,",
+            b"",
+            b"",
+            b"deposit,1,3,\"1",
+            b"2\"",
+            b"d\xE9posit,1,4,1",
+            b"deposit,1,5,1",
+        ];
+        // Blank lines are not rows, and the quoted field on lines 7 and 8 makes one row.
+        let row_numbers = [2, 3, 4, 5, 6];
+        for line_ending in ["\n", "\r\n", "\r"] {
+            let mut input = lines.join(line_ending.as_bytes());
+            input.extend_from_slice(line_ending.as_bytes());
+            let reported_rows: Vec<u64> = TransactionReader::new(&input[..])
+                .unwrap()
+                .map(|row| match row {
+                    Ok(row) => row.number,
+                    Err(InputError::InvalidRow { row, .. }) => row,
+                    Err(error) => panic!("reading stopped: {error}"),
+                })
+                .collect();
+            assert_eq!(reported_rows, row_numbers, "{line_ending:?}");
+        }
     }
 
     #[test]
@@ -398,7 +445,7 @@ mod tests {
         let input = b"type,client,tx,amount\nd\xE9p\xF4t,1,1,1\ndeposit,1,2,1\n";
         let rows: Vec<_> = TransactionReader::new(&input[..]).unwrap().collect();
         let reason = rows[0].as_ref().map_err(ToString::to_string).err();
-        assert_eq!(reason.as_deref(), Some("line 2: type: not valid UTF-8"));
+        assert_eq!(reason.as_deref(), Some("row 2: type: not valid UTF-8"));
         assert!(rows[1].is_ok());
     }
 

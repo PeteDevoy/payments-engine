@@ -80,7 +80,7 @@ fn apply_all(reader: TransactionReader<File>) -> Result<Engine, CliError> {
         if let Err(rejection) = engine.apply(row.transaction) {
             warn(
                 &mut warnings,
-                format_args!("line {}: {rejection}", row.line),
+                format_args!("row {}: {rejection}", row.number),
             )?;
         }
     }
